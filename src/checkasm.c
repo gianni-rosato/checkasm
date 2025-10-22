@@ -62,7 +62,8 @@ typedef struct CheckasmFuncVersion {
     const CheckasmCpuInfo      *cpu;
 
     void       *func;
-    CheckasmVar cycles;
+    CheckasmVar cycles_prod;
+    int         nb_bench;
     int         ok;
 } CheckasmFuncVersion;
 
@@ -143,6 +144,13 @@ static const char *cpu_suffix(const CheckasmCpuInfo *cpu)
     return cpu ? cpu->suffix : "c";
 }
 
+static CheckasmVar get_cycles(const CheckasmFuncVersion *const v)
+{
+    /* Gives the geometric mean across all bench_new() invocations */
+    return v->nb_bench ? checkasm_var_pow(v->cycles_prod, 1.0 / v->nb_bench)
+                       : checkasm_var_const(0.0);
+}
+
 /* Print benchmark results */
 static void print_benchs(const CheckasmFunc *const f)
 {
@@ -153,33 +161,36 @@ static void print_benchs(const CheckasmFunc *const f)
         const CheckasmFuncVersion *v   = ref;
 
         do {
-            if (v->cycles.mean > 0.0) {
-                const CheckasmVar time  = checkasm_var_mul(v->cycles, state.perf_scale);
-                const CheckasmVar ratio = checkasm_var_div(ref->cycles, v->cycles);
+            if (v->nb_bench) {
+                const CheckasmVar cycles     = get_cycles(v);
+                const CheckasmVar cycles_ref = get_cycles(ref);
+                const CheckasmVar ratio      = checkasm_var_div(cycles_ref, cycles);
+                const CheckasmVar time       = checkasm_var_mul(cycles, state.perf_scale);
+
                 if (cfg.separator) {
-                    printf("%s%c%s%c%.1f%c%.1f%c%.2f\n", f->name, cfg.separator,
-                           cpu_suffix(v->cpu), cfg.separator, v->cycles.mean,
-                           cfg.separator, checkasm_stddev(v->cycles), cfg.separator,
-                           time.mean);
+                    printf("%s%c%s%c%.4f%c%.5f%c%.4f\n", f->name, cfg.separator,
+                           cpu_suffix(v->cpu), cfg.separator, checkasm_mean(cycles),
+                           cfg.separator, checkasm_stddev(cycles), cfg.separator,
+                           checkasm_mean(time));
                 } else {
                     const int pad = 12 + state.max_function_name_length
                                   - printf("  %s_%s:", f->name, cpu_suffix(v->cpu));
-                    printf("%*.1f", imax(pad, 0), v->cycles.mean);
+                    printf("%*.1f", imax(pad, 0), checkasm_mean(cycles));
                     if (cfg.verbose) {
-                        printf(" +/- %-7.1f %11.0f ns +/- %-6.0f",
-                               checkasm_stddev(v->cycles), time.mean,
+                        printf(" +/- %-7.1f %11.1f ns +/- %-6.1f",
+                               checkasm_stddev(cycles), checkasm_mean(time),
                                checkasm_stddev(time));
                     }
-                    if (v != ref && ref->cycles.mean > 0.0) {
-                        const double ratio_lo = ratio.mean - checkasm_stddev(ratio);
-                        const double ratio_hi = ratio.mean + checkasm_stddev(ratio);
+                    if (v != ref && ref->nb_bench) {
+                        const double ratio_lo = checkasm_sample(ratio, -1.0);
+                        const double ratio_hi = checkasm_sample(ratio, 1.0);
                         const int    color    = ratio_lo >= 10.0 ? COLOR_GREEN
                                               : ratio_hi >= 1.1 && ratio_lo >= 1.0
                                                   ? COLOR_DEFAULT
                                               : ratio_hi >= 1.0 ? COLOR_YELLOW
                                                                 : COLOR_RED;
                         printf(" (");
-                        checkasm_fprintf(stdout, color, "%5.2fx", ratio.mean);
+                        checkasm_fprintf(stdout, color, "%5.2fx", checkasm_mean(ratio));
                         printf(")");
                     }
                     printf("\n");
@@ -299,11 +310,12 @@ void checkasm_bench_finish(void)
 {
     CheckasmFuncVersion *const v = state.current_func_ver;
     if (v && state.total_cycles) {
-        const CheckasmVar est_raw = checkasm_stats_estimate(&state.stats, NULL);
+        const CheckasmVar est_raw = checkasm_stats_estimate(&state.stats);
         CheckasmVar       cycles  = checkasm_var_sub(est_raw, state.nop_cycles);
         cycles = checkasm_var_scale(cycles, 1.0 / 32.0); /* 32 calls per sample */
-        /* Allow accumulating multiple bench_new() calls, by just adding the total time */
-        v->cycles = checkasm_var_add(v->cycles, cycles);
+        /* Accumulate multiple bench_new() calls */
+        v->cycles_prod = checkasm_var_mul(v->cycles_prod, cycles);
+        v->nb_bench++;
     }
 
     checkasm_stats_reset(&state.stats);
@@ -484,12 +496,13 @@ int checkasm_run(const CheckasmConfig *config)
     if (cfg.bench) {
         if (checkasm_perf_init())
             return 1;
-        double low_estimate;
         state.nop_cycles = checkasm_measure_nop_cycles();
-        state.perf_scale = checkasm_measure_perf_scale(&low_estimate);
+        state.perf_scale = checkasm_measure_perf_scale();
         /* Use the low estimate to compute the number of target cycles, to
          * ensure we reach the required number of cycles with confidence */
-        state.target_cycles = 1e3 * cfg.bench_usec / low_estimate;
+        const double low_estimate = checkasm_sample(state.perf_scale, -1.0);
+        state.target_cycles       = 1e3 * cfg.bench_usec / low_estimate;
+        checkasm_stats_reset(&state.stats);
     }
 
 #if ARCH_ARM
@@ -519,7 +532,7 @@ int checkasm_run(const CheckasmConfig *config)
         fprintf(stderr, " - Timing source: %s\n", CHECKASM_PERF_NAME);
         if (cfg.verbose) {
             fprintf(stderr, " - Timing overhead: %.1f +/- %.2f %ss per iteration\n",
-                    state.nop_cycles.mean, checkasm_stddev(state.nop_cycles),
+                    checkasm_mean(state.nop_cycles), checkasm_stddev(state.nop_cycles),
                     CHECKASM_PERF_UNIT);
 
             const CheckasmVar mhz
@@ -527,8 +540,8 @@ int checkasm_run(const CheckasmConfig *config)
             fprintf(stderr,
                     " - Timing resolution: %.4f +/- %.3f ns/%s (%.0f +/- %.1f "
                     "MHz)\n",
-                    state.perf_scale.mean, checkasm_stddev(state.perf_scale),
-                    CHECKASM_PERF_UNIT, mhz.mean, checkasm_stddev(mhz));
+                    checkasm_mean(state.perf_scale), checkasm_stddev(state.perf_scale),
+                    CHECKASM_PERF_UNIT, checkasm_mean(mhz), checkasm_stddev(mhz));
         }
         fprintf(stderr, " - Bench duration: %d µs per function (%" PRIu64 " %ss)\n",
                 cfg.bench_usec, state.target_cycles, CHECKASM_PERF_UNIT);
@@ -632,6 +645,8 @@ void *checkasm_check_func(void *const func, const char *const name, ...)
     if (state.cpu)
         state.num_checked++;
 
+    if (cfg.bench)
+        v->cycles_prod = checkasm_var_const(1.0);
     return ref;
 }
 

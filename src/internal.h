@@ -74,13 +74,13 @@ void checkasm_fprintf(FILE *const f, const int color, const char *const fmt, ...
 void checkasm_set_signal_handlers(void);
 
 typedef struct CheckasmVar {
-    double mean, var; /* (trimmed) mean and variance */
+    double lmean, lvar; /* log mean and variance */
 } CheckasmVar;
 
 /* Platform specific timing code */
 int         checkasm_perf_init(void);
 CheckasmVar checkasm_measure_nop_cycles(void); /* cycles per iter */
-CheckasmVar checkasm_measure_perf_scale(double *low_estimate); /* ns per cycle */
+CheckasmVar checkasm_measure_perf_scale(void); /* ns per cycle */
 uint64_t    checkasm_gettime_nsec(void);
 void        checkasm_noop(void *);
 

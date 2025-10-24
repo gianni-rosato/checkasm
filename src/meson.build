@@ -78,6 +78,7 @@ if ((arch_aarch64 or arch_arm) and
         ])
 endif
 
+api_export_flags = []
 if host_machine.system() == 'windows'
     if get_option('default_library') != 'static'
         api_export_flags = ['-DCHECKASM_BUILDING_DLL']
@@ -173,6 +174,7 @@ checkasm_library = library(meson.project_name(),
   checkasm_sources,
   checkasm_config,
   checkasm_asm_objs,
+  c_args : [api_export_flags],
   include_directories: checkasm_inc_dirs,
   dependencies: checkasm_dependencies,
   install: true,

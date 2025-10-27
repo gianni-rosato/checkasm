@@ -46,7 +46,6 @@ checkasm_test = executable('checkasm',
   checkasm_test_sources,
   checkasm_config,
   c_args: ['-Wno-unused-parameter', '-Wno-unused-local-typedef'],
-  objects: checkasm_library.extract_all_objects(recursive: true),
   # Also link against checkasm dependencies to make extracted objects happy
   dependencies: checkasm_dependencies + checkasm_dep,
   build_by_default: false,

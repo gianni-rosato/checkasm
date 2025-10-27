@@ -259,8 +259,10 @@ DISABLE_SVE2
 #else
 #define EXTERN PRIVATE_PREFIX
 #endif
+#define QUOTE2(x) #x
+#define QUOTE(x) QUOTE2(x)
 
-.macro function name, export=0, align=2
+.macro function name, export=0, align=2, hidden=1
     .macro endfunc
 #ifdef __ELF__
         .size   \name, . - \name
@@ -270,13 +272,23 @@ DISABLE_SVE2
 #endif
         .purgem endfunc
     .endm
+#if defined(_WIN32) && defined(CHECKASM_BUILDING_DLL)
+    .if \export && !\hidden
+        .section .drectve
+        .ascii "-export:"
+        .ascii QUOTE(EXTERN)
+        .ascii "\name "
+    .endif
+#endif
         .text
         .align \align
     .if \export
         .global EXTERN\name
 #ifdef __ELF__
         .type   EXTERN\name, %function
+    .if \hidden
         .hidden EXTERN\name
+    .endif
 #elif defined(__MACH__)
         .private_extern EXTERN\name
 #endif

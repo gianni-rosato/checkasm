@@ -33,21 +33,30 @@
 
 #include "internal.h"
 
-static inline double checkasm_stddev(const CheckasmVar x)
+/* Sample the PDF of a random variable at the given quantile */
+static inline double checkasm_sample(const CheckasmVar x, const double q)
 {
-    return exp(x.lmean + 0.5 * x.lvar) * sqrt(exp(x.lvar) - 1.0);
+    return exp(x.lmean + q * sqrt(x.lvar));
 }
 
-/* Returns the point estimate of a random variable at the given sigma level;
- * sigma=0.0 gives the mean, sigma=1.0 gives the 1 sigma upper bound, etc. */
-static inline double checkasm_sample(const CheckasmVar x, const double sigma)
+static inline double checkasm_median(const CheckasmVar x)
 {
-    return exp(x.lmean + sigma * sqrt(x.lvar));
+    return exp(x.lmean);
+}
+
+static inline double checkasm_mode(const CheckasmVar x)
+{
+    return exp(x.lmean - x.lvar);
 }
 
 static inline double checkasm_mean(const CheckasmVar x)
 {
-    return checkasm_sample(x, 0.0);
+    return exp(x.lmean + 0.5 * x.lvar);
+}
+
+static inline double checkasm_stddev(const CheckasmVar x)
+{
+    return exp(x.lmean + 0.5 * x.lvar) * sqrt(exp(x.lvar) - 1.0);
 }
 
 static inline CheckasmVar checkasm_var_const(double x)
@@ -66,7 +75,7 @@ CheckasmVar checkasm_var_inv(CheckasmVar a);
 
 /* Statistical analysis helpers */
 typedef struct CheckasmSample {
-    uint64_t sum; /* batched sum of data points */
+    uint64_t sum;   /* batched sum of data points */
     int      count; /* number of data points in batch */
 } CheckasmSample;
 
@@ -92,27 +101,18 @@ static inline void checkasm_stats_add(CheckasmStats *const stats, const Checkasm
     }
 }
 
-/* Increase number of data points exponentially, with 1/8 = ~12% growth */
-static inline void checkasm_stats_count_grow(CheckasmStats *const stats)
+static inline void checkasm_stats_count_grow(CheckasmStats *const stats, uint64_t cycles,
+                                             uint64_t target_cycles)
 {
-    stats->next_count = ((stats->next_count << 3) + stats->next_count + 7) >> 3;
-    stats->next_count = imin(stats->next_count, 1 << 28);
+    if (cycles < target_cycles >> 10) { /* sum[(1+1/64)^n | n < 200] */
+        /* Function is very fast, increase iteration count dramatically */
+        stats->next_count <<= 1;
+    } else {
+        /* Grow more slowly at 1/64 = ~1.5% growth */
+        stats->next_count = ((stats->next_count << 6) + stats->next_count + 63) >> 6;
+        stats->next_count = imin(stats->next_count, 1 << 25);
+    }
 }
-
-int checkasm_stats_count_total(const CheckasmStats *stats);
-
-typedef struct CheckasmDistribution {
-    double min, max;
-    double median;
-    double q1, q3; /* 25% and 75% quantiles */
-
-    /* Total number of outliers (as a fraction of the total) */
-    double outliers;
-
-    /* Breakdown into categories */
-    double low_mild, low_extreme;
-    double high_mild, high_extreme;
-} CheckasmDistribution;
 
 CheckasmVar checkasm_stats_estimate(CheckasmStats *stats);
 

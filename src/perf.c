@@ -92,12 +92,11 @@ COLD int checkasm_perf_init(void)
 }
 
 /* Measure the overhead of the timing code */
-COLD CheckasmVar checkasm_measure_nop_cycles(void)
+COLD CheckasmVar checkasm_measure_nop_cycles(uint64_t target_cycles)
 {
-    const uint64_t target_nsec = 10000000; /* 10 ms */
-
     CheckasmStats stats;
     checkasm_stats_reset(&stats);
+    stats.next_count = 128; /* ensure we use ASM timers if available */
 
     void (*const func_new)(void *) = checkasm_noop;
     void *const ptr0 = (void *) 0x1000, *const ptr1 = (void *) 0x2000;
@@ -105,19 +104,20 @@ COLD CheckasmVar checkasm_measure_nop_cycles(void)
     const CheckasmPerf perf = checkasm_perf;
     (void) perf;
 
-    for (uint64_t total_nsec = 0; total_nsec < target_nsec;) {
+    for (uint64_t total_cycles = 0; total_cycles < target_cycles;) {
         int      count  = stats.next_count;
         uint64_t cycles = 0;
 
-        /* Measure the overhead of the timing code (in cycles) */
-        uint64_t nsec = checkasm_gettime_nsec();
-        CHECKASM_PERF_BENCH(count, cycles, alternate(ptr0, ptr1));
-        nsec = checkasm_gettime_nsec() - nsec;
-        checkasm_stats_add(&stats, (CheckasmSample) { cycles, count });
+        /* Spin up the CPU */
+        for (int i = 0; i < 100; i++)
+            checkasm_noop(NULL);
 
-        total_nsec += nsec;
-        if (nsec < target_nsec >> 7)
-            checkasm_stats_count_grow(&stats);
+        /* Measure the overhead of the timing code (in cycles) */
+        CHECKASM_PERF_BENCH(count, cycles, alternate(ptr0, ptr1));
+        total_cycles += cycles;
+
+        checkasm_stats_add(&stats, (CheckasmSample) { cycles, count });
+        checkasm_stats_count_grow(&stats, cycles, target_cycles);
     }
 
     return checkasm_stats_estimate(&stats);
@@ -129,13 +129,14 @@ COLD CheckasmVar checkasm_measure_perf_scale(void)
 
     /* Try to make the loop long enough to be measurable, but not too long
      * to avoid being affected by CPU frequency scaling or preemption */
-    const uint64_t target_nsec = 100000 / 2; /* 100 us */
+    const uint64_t target_nsec = 100000; /* 100 us */
 
     /* Estimate the time per loop iteration in two different ways */
     CheckasmStats stats_cycles;
     CheckasmStats stats_nsec;
     checkasm_stats_reset(&stats_cycles);
     checkasm_stats_reset(&stats_nsec);
+    stats_cycles.next_count = 100;
 
     while (stats_cycles.nb_samples < (int) ARRAY_SIZE(stats_cycles.samples)) {
         const int iters = stats_cycles.next_count;
@@ -158,9 +159,10 @@ COLD CheckasmVar checkasm_measure_perf_scale(void)
 
         checkasm_stats_add(&stats_cycles, (CheckasmSample) { cycles, iters });
         checkasm_stats_add(&stats_nsec, (CheckasmSample) { nsec, iters });
+        checkasm_stats_count_grow(&stats_cycles, nsec, target_nsec);
 
-        if (nsec < target_nsec)
-            checkasm_stats_count_grow(&stats_cycles);
+        if (nsec > target_nsec)
+            break;
     }
 
     CheckasmVar est_cycles = checkasm_stats_estimate(&stats_cycles);

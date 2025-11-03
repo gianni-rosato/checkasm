@@ -57,11 +57,6 @@
   #include <windows.h>
 #endif
 
-typedef struct CheckasmMeasurement {
-    CheckasmVar product;
-    int         nb_measurements;
-} CheckasmMeasurement;
-
 typedef struct CheckasmFuncVersion {
     struct CheckasmFuncVersion *next;
     const CheckasmCpuInfo      *cpu;
@@ -71,28 +66,14 @@ typedef struct CheckasmFuncVersion {
     int   ok;
 } CheckasmFuncVersion;
 
-static void measurement_init(CheckasmMeasurement *measurement)
-{
-    measurement->product         = checkasm_var_const(1.0);
-    measurement->nb_measurements = 0;
-}
-
-static void measurement_update(CheckasmMeasurement *measurement, const CheckasmVar var)
-{
-    measurement->product = checkasm_var_mul(measurement->product, var);
-    measurement->nb_measurements++;
-}
-
-static CheckasmVar measurement_result(const CheckasmMeasurement measurement)
-{
-    return checkasm_var_pow(measurement.product, 1.0 / measurement.nb_measurements);
-}
-
 /* Binary search tree node */
 typedef struct CheckasmFunc {
     struct CheckasmFunc *child[2];
+    struct CheckasmFunc *prev; /* previous function in current report group */
     CheckasmFuncVersion  versions;
     uint8_t              color; /* 0 = red, 1 = black */
+    const char          *test_name;
+    char                *report_name;
     char                 name[];
 } CheckasmFunc;
 
@@ -149,6 +130,7 @@ static void destroy_func_tree(CheckasmFunc *const f)
 
         destroy_func_tree(f->child[0]);
         destroy_func_tree(f->child[1]);
+        free(f->report_name);
         free(f);
     }
 }
@@ -186,11 +168,62 @@ static inline char separator(CheckasmFormat format)
     }
 }
 
-static void print_bench_header(void)
+static void json_var(CheckasmJson *json, const char *key, const char *unit,
+                     const CheckasmVar var)
 {
-    const CheckasmVar nop_cycles = measurement_result(state.nop_cycles);
-    const CheckasmVar perf_scale = measurement_result(state.perf_scale);
-    const CheckasmVar nop_time   = checkasm_var_mul(nop_cycles, perf_scale);
+    if (key)
+        checkasm_json_push(json, key, '{');
+    if (unit)
+        checkasm_json_str(json, "unit", unit);
+    checkasm_json(json, "mode", "%g", checkasm_mode(var));
+    checkasm_json(json, "median", "%g", checkasm_median(var));
+    checkasm_json(json, "mean", "%g", checkasm_mean(var));
+    checkasm_json(json, "lowerCI", "%g", checkasm_sample(var, -1.96));
+    checkasm_json(json, "upperCI", "%g", checkasm_sample(var, 1.96));
+    checkasm_json(json, "stdDev", "%g", checkasm_stddev(var));
+    checkasm_json(json, "logMean", "%g", var.lmean);
+    checkasm_json(json, "logVar", "%g", var.lvar);
+    if (key)
+        checkasm_json_pop(json, '}');
+}
+
+static void json_measurement(CheckasmJson *json, const char *key, const char *unit,
+                             const CheckasmMeasurement measurement)
+{
+    const CheckasmVar result = checkasm_measurement_result(measurement);
+    if (key)
+        checkasm_json_push(json, key, '{');
+    json_var(json, NULL, unit, result);
+    checkasm_json(json, "numMeasurements", "%d", measurement.nb_measurements);
+
+    if (measurement.stats.nb_samples) {
+        json_var(json, "regressionSlope", unit,
+                 checkasm_stats_estimate(&measurement.stats));
+        checkasm_json_push(json, "rawData", '[');
+        for (int i = 0; i < measurement.stats.nb_samples; i++) {
+            const CheckasmSample s = measurement.stats.samples[i];
+            checkasm_json(json, NULL, "{ \"iters\": %d, \"cycles\": %" PRIu64 " }",
+                          s.count, s.sum);
+        }
+        checkasm_json_pop(json, ']');
+    }
+
+    if (key)
+        checkasm_json_pop(json, '}');
+}
+
+struct IterState {
+    const char  *test;
+    const char  *report;
+    CheckasmJson json;
+};
+
+static void print_bench_header(struct IterState *const iter)
+{
+    const CheckasmVar   nop_cycles = checkasm_measurement_result(state.nop_cycles);
+    const CheckasmVar   perf_scale = checkasm_measurement_result(state.perf_scale);
+    const CheckasmVar   nop_time   = checkasm_var_mul(nop_cycles, perf_scale);
+    CheckasmJson *const json       = &iter->json;
 
     switch (cfg.format) {
     case CHECKASM_FORMAT_TSV:
@@ -202,6 +235,34 @@ static void print_bench_header(void)
             printf("nop%c%c%.4f%c%.5f%c%.4f\n", sep, sep, checkasm_mode(nop_cycles), sep,
                    checkasm_stddev(nop_cycles), sep, checkasm_mode(nop_time));
         }
+        break;
+    case CHECKASM_FORMAT_JSON:
+        checkasm_json_push(json, NULL, '{');
+        checkasm_json_str(json, "checkasmVersion", CHECKASM_VERSION);
+        checkasm_json(json, "numChecked", "%d", state.num_checked);
+        checkasm_json(json, "numFailed", "%d", state.num_failed);
+        checkasm_json(json, "numSkipped", "%d", state.num_skipped);
+        checkasm_json(json, "targetCycles", "%" PRIu64, state.target_cycles);
+        checkasm_json(json, "numBenchmarks", "%d", state.num_benched);
+        checkasm_json_push(json, "cpuFlags", '{');
+        for (int i = 0; i < cfg.nb_cpu_flags; i++) {
+            const CheckasmCpu flag = cfg.cpu_flags[i].flag;
+            checkasm_json_push(json, cfg.cpu_flags[i].suffix, '{');
+            checkasm_json_str(json, "name", cfg.cpu_flags[i].name);
+            checkasm_json(json, "available", (cfg.cpu & flag) == flag ? "true" : "false");
+            checkasm_json_pop(json, '}');
+        }
+        checkasm_json_pop(json, '}'); /* close cpuFlags */
+        checkasm_json_push(json, "tests", '[');
+        for (int i = 0; i < cfg.nb_tests; i++)
+            checkasm_json_str(json, NULL, cfg.tests[i].name);
+        checkasm_json_pop(json, ']'); /* close tests */
+        char perf_scale_unit[32];
+        snprintf(perf_scale_unit, sizeof(perf_scale_unit), "nsec/%s", checkasm_perf.unit);
+        json_measurement(json, "nopCycles", checkasm_perf.unit, state.nop_cycles);
+        json_measurement(json, "timerScale", perf_scale_unit, state.perf_scale);
+        json_var(json, "nopTime", checkasm_perf.unit, nop_time);
+        checkasm_json_push(json, "functions", '{');
         break;
     case CHECKASM_FORMAT_PRETTY:
         checkasm_fprintf(stdout, COLOR_YELLOW, "Benchmark results:\n");
@@ -222,8 +283,12 @@ static void print_bench_header(void)
     }
 }
 
-static void print_bench_footer(void)
+static void print_bench_footer(struct IterState *const iter)
 {
+    const double        err_rel = relative_error(state.var_sum / state.num_benched);
+    const double        err_max = relative_error(state.var_max);
+    CheckasmJson *const json    = &iter->json;
+
     switch (cfg.format) {
     case CHECKASM_FORMAT_TSV:
     case CHECKASM_FORMAT_CSV: break;
@@ -231,37 +296,67 @@ static void print_bench_footer(void)
         if (cfg.verbose) {
             printf(" - average timing error: %.3f%% across %d benchmarks "
                    "(maximum %.3f%%)\n",
-                   100.0 * relative_error(state.var_sum / state.num_benched),
-                   state.num_benched, 100.0 * relative_error(state.var_max));
+                   100.0 * err_rel, state.num_benched, err_max);
         }
+        break;
+    case CHECKASM_FORMAT_JSON:
+        checkasm_json_pop(json, '}'); /* close functions */
+        checkasm_json(json, "averageError", "%g", err_rel);
+        checkasm_json(json, "maximumError", "%g", err_max);
+        checkasm_json_pop(json, '}'); /* close root */
         break;
     }
 }
 
-static void print_bench_iter(const CheckasmFunc *const f)
+static void print_bench_iter(const CheckasmFunc *const f, struct IterState *const iter)
 {
-    const char sep = separator(cfg.format);
+    CheckasmJson *const json = &iter->json;
+    const char          sep  = separator(cfg.format);
     if (!f)
         return;
 
-    print_bench_iter(f->child[0]);
+    print_bench_iter(f->child[0], iter);
 
     const CheckasmFuncVersion *ref        = &f->versions;
     const CheckasmFuncVersion *v          = ref;
-    const CheckasmVar          nop_cycles = measurement_result(state.nop_cycles);
-    const CheckasmVar          perf_scale = measurement_result(state.perf_scale);
+    const CheckasmVar          nop_cycles = checkasm_measurement_result(state.nop_cycles);
+    const CheckasmVar          perf_scale = checkasm_measurement_result(state.perf_scale);
+
+    /* Defer pushing the function header until we know that we have at least one
+     * benchmark to report */
+    int json_func_pushed = 0;
 
     do {
         if (v->cycles.nb_measurements) {
-            const CheckasmVar raw     = measurement_result(v->cycles);
-            const CheckasmVar raw_ref = measurement_result(ref->cycles);
+            const CheckasmVar raw     = checkasm_measurement_result(v->cycles);
+            const CheckasmVar raw_ref = checkasm_measurement_result(ref->cycles);
 
             const CheckasmVar cycles     = checkasm_var_sub(raw, nop_cycles);
             const CheckasmVar cycles_ref = checkasm_var_sub(raw_ref, nop_cycles);
             const CheckasmVar ratio      = checkasm_var_div(cycles_ref, cycles);
+            const CheckasmVar raw_time   = checkasm_var_mul(raw, perf_scale);
             const CheckasmVar time       = checkasm_var_mul(cycles, perf_scale);
 
             switch (cfg.format) {
+            case CHECKASM_FORMAT_JSON:
+                if (!json_func_pushed) {
+                    checkasm_json_push(json, f->name, '{');
+                    checkasm_json_str(json, "testName", f->test_name);
+                    checkasm_json_str(json, "reportName",
+                                      f->report_name ? f->report_name : "unknown");
+                    checkasm_json_push(json, "versions", '{');
+                    json_func_pushed = 1;
+                }
+
+                checkasm_json_push(json, cpu_suffix(v->cpu), '{');
+                json_measurement(json, "rawCycles", checkasm_perf.unit, v->cycles);
+                json_var(json, "rawTime", "nsec", raw_time);
+                json_var(json, "adjustedCycles", checkasm_perf.unit, cycles);
+                json_var(json, "adjustedTime", "nsec", time);
+                if (v != ref && ref->cycles.nb_measurements)
+                    json_var(json, "ratio", NULL, checkasm_var_div(cycles_ref, cycles));
+                checkasm_json_pop(json, '}'); /* close version */
+                break;
             case CHECKASM_FORMAT_TSV:
             case CHECKASM_FORMAT_CSV:
                 printf("%s%c%s%c%.4f%c%.5f%c%.4f\n", f->name, sep, cpu_suffix(v->cpu),
@@ -293,15 +388,21 @@ static void print_bench_iter(const CheckasmFunc *const f)
         }
     } while ((v = v->next));
 
-    print_bench_iter(f->child[1]);
+    if (json_func_pushed) {
+        checkasm_json_pop(json, '}'); /* close versions */
+        checkasm_json_pop(json, '}'); /* close function */
+    }
+
+    print_bench_iter(f->child[1], iter);
 }
 
-/* Print benchmark results */
 static void print_benchmarks()
 {
-    print_bench_header();
-    print_bench_iter(state.funcs);
-    print_bench_footer();
+    struct IterState iter = { .json.file = stdout };
+    print_bench_header(&iter);
+    print_bench_iter(state.funcs, &iter);
+    print_bench_footer(&iter);
+    assert(iter.json.level == 0);
 }
 
 #define is_digit(x) ((x) >= '0' && (x) <= '9')
@@ -371,6 +472,10 @@ static CheckasmFunc *get_func(CheckasmFunc **const root, const char *const name)
         /* Allocate and insert a new node into the tree */
         const size_t name_length = strlen(name) + 1;
         f = *root = checkasm_malloc(offsetof(CheckasmFunc, name) + name_length);
+        /* Associate this function with each other function that was last used
+         * as part of the same report group */
+        f->prev      = state.current_func;
+        f->test_name = state.current_test_name;
         memcpy(f->name, name, name_length);
     }
 
@@ -412,7 +517,7 @@ void checkasm_bench_finish(void)
         const CheckasmVar cycles = checkasm_stats_estimate(&state.stats);
 
         /* Accumulate multiple bench_new() calls */
-        measurement_update(&v->cycles, cycles);
+        checkasm_measurement_update(&v->cycles, state.stats);
 
         /* Keep track of min/max/avg (log) variance */
         state.var_sum += cycles.lvar;
@@ -469,10 +574,11 @@ static void check_cpu_flag(const CheckasmCpuInfo *cpu)
 
             if (cfg.bench) {
                 /* Measure NOP and perf scale after each test+CPU flag configuration */
-                CheckasmVar nop_cycles = checkasm_measure_nop_cycles(state.target_cycles);
-                CheckasmVar perf_scale = checkasm_measure_perf_scale();
-                measurement_update(&state.nop_cycles, nop_cycles);
-                measurement_update(&state.perf_scale, perf_scale);
+                const CheckasmStats perf_scale = checkasm_measure_perf_scale();
+                const CheckasmStats nop_cycles
+                    = checkasm_measure_nop_cycles(state.target_cycles);
+                checkasm_measurement_update(&state.nop_cycles, nop_cycles);
+                checkasm_measurement_update(&state.perf_scale, perf_scale);
             }
         }
     }
@@ -607,18 +713,19 @@ int checkasm_run(const CheckasmConfig *config)
         if (checkasm_perf_init())
             return 1;
 
-        measurement_init(&state.nop_cycles);
-        measurement_init(&state.perf_scale);
+        checkasm_measurement_init(&state.nop_cycles);
+        checkasm_measurement_init(&state.perf_scale);
         checkasm_stats_reset(&state.stats);
 
-        const CheckasmVar perf_scale = checkasm_measure_perf_scale();
-        measurement_update(&state.perf_scale, perf_scale);
+        const CheckasmStats perf_stats = checkasm_measure_perf_scale();
+        const CheckasmVar   perf_scale = checkasm_stats_estimate(&perf_stats);
+        checkasm_measurement_update(&state.perf_scale, perf_stats);
         /* Use the low estimate to compute the number of target cycles, to
          * ensure we reach the required number of cycles with confidence */
-        const double low_estimate    = checkasm_sample(perf_scale, -1.0);
-        state.target_cycles          = 1e3 * cfg.bench_usec / low_estimate;
-        const CheckasmVar nop_cycles = checkasm_measure_nop_cycles(state.target_cycles);
-        measurement_update(&state.nop_cycles, nop_cycles);
+        const double low_estimate      = checkasm_sample(perf_scale, -1.0);
+        state.target_cycles            = 1e3 * cfg.bench_usec / low_estimate;
+        const CheckasmStats nop_cycles = checkasm_measure_nop_cycles(state.target_cycles);
+        checkasm_measurement_update(&state.nop_cycles, nop_cycles);
     }
 
 #if ARCH_ARM
@@ -647,8 +754,8 @@ int checkasm_run(const CheckasmConfig *config)
     if (cfg.bench) {
         fprintf(stderr, " - Timing source: %s\n", checkasm_perf.name);
         if (cfg.verbose) {
-            const CheckasmVar perf_scale = measurement_result(state.perf_scale);
-            const CheckasmVar nop_cycles = measurement_result(state.nop_cycles);
+            const CheckasmVar perf_scale = checkasm_measurement_result(state.perf_scale);
+            const CheckasmVar nop_cycles = checkasm_measurement_result(state.nop_cycles);
             const CheckasmVar mhz = checkasm_var_div(checkasm_var_const(1e3), perf_scale);
             fprintf(stderr,
                     " - Timing resolution: %.4f +/- %.3f ns/%s (%.0f +/- %.1f "
@@ -750,7 +857,7 @@ void *checkasm_check_func(void *const func, const char *const name, ...)
         state.num_checked++;
 
     if (cfg.bench)
-        measurement_init(&v->cycles);
+        checkasm_measurement_init(&v->cycles);
     return ref;
 }
 
@@ -797,17 +904,20 @@ void checkasm_should_fail(int s)
  * the last time this function was called */
 void checkasm_report(const char *const name, ...)
 {
+    char report_name[256];
+
+    va_list arg;
+    va_start(arg, name);
+    vsnprintf(report_name, sizeof(report_name), name, arg);
+    va_end(arg);
+
     const int new_checked = state.num_checked - state.prev_checked;
     if (new_checked) {
-        int     pad_length = (int) state.max_report_name_length + 4;
-        va_list arg;
+        int pad_length = (int) state.max_report_name_length + 4;
         assert(!state.skip_tests);
 
         print_cpu_name();
-        pad_length -= fprintf(stderr, " - %s.", state.current_test_name);
-        va_start(arg, name);
-        pad_length -= vfprintf(stderr, name, arg);
-        va_end(arg);
+        pad_length -= fprintf(stderr, " - %s.%s", state.current_test_name, report_name);
         fprintf(stderr, "%*c", imax(pad_length, 0) + 2, '[');
 
         if (state.should_fail) {
@@ -832,16 +942,20 @@ void checkasm_report(const char *const name, ...)
     } else if (!state.cpu) {
         /* Calculate the amount of padding required
          * to make the output vertically aligned */
-        int     length = (int) strlen(state.current_test_name);
-        va_list arg;
-
-        va_start(arg, name);
-        length += vsnprintf(NULL, 0, name, arg);
-        va_end(arg);
-
+        int length = (int) strlen(state.current_test_name) + strlen(report_name);
         if (length > state.max_report_name_length)
             state.max_report_name_length = length;
     }
+
+    /* Store the report name with each function in this report group */
+    CheckasmFunc *func = state.current_func;
+    while (func) {
+        if (!func->report_name)
+            func->report_name = strdup(report_name);
+        func = func->prev;
+    }
+
+    state.current_func = NULL; /* reset current function for new report */
 }
 
 #if ARCH_ARM
@@ -856,7 +970,7 @@ static void print_usage(const char *const progname)
             "Options:\n"
             "    --affinity=<cpu>           Run the process on CPU <cpu>\n"
             "    --bench -b                 Benchmark the tested functions\n"
-            "    --csv, --tsv               Output results in rows of comma or tab "
+            "    --csv, --tsv, --json       Choose output format for benchmarks\n"
             "separated values.\n"
             "    --function=<pattern> -f    Test only the functions matching "
             "<pattern>\n"
@@ -906,6 +1020,8 @@ int checkasm_main(CheckasmConfig *config, int argc, const char *argv[])
             config->format = CHECKASM_FORMAT_CSV;
         } else if (!strcmp(argv[1], "--tsv")) {
             config->format = CHECKASM_FORMAT_TSV;
+        } else if (!strcmp(argv[1], "--json")) {
+            config->format = CHECKASM_FORMAT_JSON;
         } else if (!strncmp(argv[1], "--duration=", 11)) {
             const char *const s = argv[1] + 11;
             if (!parseu(&config->bench_usec, s, 10)) {

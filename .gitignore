@@ -1,0 +1,13 @@
+build/
+/Session.vim
+[._]*.swp
+*~
+tags
+.DS_Store
+*.snap
+/tools/output/xxhash.h
+.cache/
+
+# Zig
+zig-out/
+.zig-cache/

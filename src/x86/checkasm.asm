@@ -380,6 +380,7 @@ cvisible checked_call%1, 2, 15, 16, max_args*8+64+8
     REPORT_FAILURE errmsg_register
 .gpr_xmm_ok:
 %ifnidn %1, _emms
+  %ifnidn %1, _float
     fstenv        [stack_param]
     movzx          r1, word [stack_param + 8]
     cmp            r1, 0xffff
@@ -387,6 +388,7 @@ cvisible checked_call%1, 2, 15, 16, max_args*8+64+8
     emms
     REPORT_FAILURE errmsg_emms
 .emms_ok:
+  %endif ; _float
 %else ; _emms
     emms
 %endif
@@ -409,6 +411,7 @@ cvisible checked_call%1, 2, 15, 16, max_args*8+64+8
 
 checked_call_fn
 checked_call_fn _emms
+checked_call_fn _float
 
 ; trigger a warmup of vector units
 %macro WARMUP 0
@@ -508,6 +511,7 @@ cvisible checked_call%1, 1, 7
     REPORT_FAILURE errmsg_stack
 .stack_ok:
 %ifnidn %1, _emms
+  %ifnidn %1, _float
     fstenv        [esp]
     movzx          r1, word [esp + 8]
     cmp            r1, 0xffff
@@ -516,6 +520,7 @@ cvisible checked_call%1, 1, 7
     mov       [esp+4], r1
     REPORT_FAILURE errmsg_emms
 .emms_ok:
+  %endif ; _float
 %else ; _emms
     emms
 %endif
@@ -540,5 +545,6 @@ cvisible checked_call%1, 1, 7
 
 checked_call_fn
 checked_call_fn _emms
+checked_call_fn _float
 
 %endif ; ARCH_X86_32

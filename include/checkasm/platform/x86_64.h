@@ -49,6 +49,11 @@ CHECKASM_API void checkasm_simd_warmup(void);
  * kernels. It will omit the emms check and instead explicitly run emms. */
 CHECKASM_API void checkasm_checked_call_emms(void *func, ...);
 
+/* Variant of checkasm_checked_call() that omits checking the floating point
+ * state after the call. This is intended for functions that have floating
+ * point values as part of their function return signature. */
+CHECKASM_API void checkasm_checked_call_float(void *func, ...);
+
 CHECKASM_API void checkasm_empty_mmx(void);
 
 /* The upper 32 bits of 32-bit data types are undefined when passed as function
@@ -127,6 +132,12 @@ CHECKASM_API void checkasm_empty_mmx(void);
                                 unsigned))(void *) checkasm_checked_call_emms;           \
         emms_needed  = 1;                                                                \
     }
+
+#define declare_func_float(ret, ...)                                                     \
+    declare_func(ret, __VA_ARGS__);                                                      \
+    checked_call = (ret (*)(__VA_ARGS__, int, int, int, int, int, int, int, int, int,    \
+                            int, int, int, int, int, int, int, void *,                   \
+                            unsigned))(void *) checkasm_checked_call_float;
 
 #if defined(__GNUC__) || defined(__clang__)
   #define checkasm_emms() __asm__ volatile("emms" ::: "memory")

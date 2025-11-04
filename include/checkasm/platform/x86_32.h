@@ -33,6 +33,7 @@
 #include "checkasm/checkasm.h"
 
 CHECKASM_API void checkasm_checked_call_emms(void *func, ...);
+CHECKASM_API void checkasm_checked_call_float(void *func, ...);
 
 CHECKASM_API void checkasm_empty_mmx(void);
 
@@ -58,6 +59,12 @@ CHECKASM_API void checkasm_empty_mmx(void);
                                 int))(void *) checkasm_checked_call_emms;                \
         emms_needed  = 1;                                                                \
     }
+
+#define declare_func_float(ret, ...)                                                     \
+    declare_func(ret, __VA_ARGS__);                                                      \
+    checked_call                                                                         \
+        = (ret (*)(void *, __VA_ARGS__, int, int, int, int, int, int, int, int, int,     \
+                   int, int, int, int, int, int))(void *) checkasm_checked_call_float;
 
 #if defined(__GNUC__) || defined(__clang__)
   #define checkasm_emms() __asm__ volatile("emms" ::: "memory")

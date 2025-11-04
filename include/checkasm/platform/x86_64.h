@@ -32,6 +32,7 @@
 #include <stdint.h>
 
 #include "checkasm/attributes.h"
+#include "checkasm/checkasm.h"
 
 /* YMM and ZMM registers on x86 are turned off to save power when they haven't
  * been used for some period of time. When they are used there will be a
@@ -47,6 +48,11 @@ CHECKASM_API void checkasm_simd_warmup(void);
  * emms manually after the loop. This function should be used to call such
  * kernels. It will omit the emms check and instead explicitly run emms. */
 CHECKASM_API void checkasm_checked_call_emms(void *func, ...);
+
+/* Variant of checkasm_checked_call() that omits checking the floating point
+ * state after the call. This is intended for functions that have floating
+ * point values as part of their function return signature. */
+CHECKASM_API void checkasm_checked_call_float(void *func, ...);
 
 CHECKASM_API void checkasm_empty_mmx(void);
 
@@ -65,7 +71,7 @@ CHECKASM_API void checkasm_empty_mmx(void);
   #define IGNORED_FP_ARGS 8
 #endif
 
-#if defined(__STDC__) && defined(__STDC_VERSION) && __STDC__ && __STDC_VERSION >= 201112L
+#if defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L && __STDC__
   #define clobber_type(arg)                                                              \
       _Generic((void (*)(void *, arg)) NULL,                                             \
           void (*)(void *, int32_t): clobber_mask |= 1 << mpos++,                        \
@@ -114,18 +120,24 @@ CHECKASM_API void checkasm_empty_mmx(void);
 
 #define call_new(...)                                                                    \
     (checkasm_set_signal_handler_state(1), checkasm_simd_warmup(),                       \
-     checked_call(__VA_ARGS__, 16, 15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1,    \
+     checked_call(__VA_ARGS__, 15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0,     \
                   func_new, clobber_mask));                                              \
     checkasm_set_signal_handler_state(0)
 
 #define declare_func_emms(cpu_flags, ret, ...)                                           \
-    declare_func(ret, __VA_ARGS__);                                                      \
+    declare_func_default(ret, __VA_ARGS__);                                              \
     if (checkasm_get_cpu_flags() & (cpu_flags)) {                                        \
         checked_call = (ret (*)(__VA_ARGS__, int, int, int, int, int, int, int, int,     \
                                 int, int, int, int, int, int, int, int, void *,          \
                                 unsigned))(void *) checkasm_checked_call_emms;           \
         emms_needed  = 1;                                                                \
     }
+
+#define declare_func_float(ret, ...)                                                     \
+    declare_func_default(ret, __VA_ARGS__);                                              \
+    checked_call = (ret (*)(__VA_ARGS__, int, int, int, int, int, int, int, int, int,    \
+                            int, int, int, int, int, int, int, void *,                   \
+                            unsigned))(void *) checkasm_checked_call_float;
 
 #if defined(__GNUC__) || defined(__clang__)
   #define checkasm_emms() __asm__ volatile("emms" ::: "memory")

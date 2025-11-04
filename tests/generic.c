@@ -26,6 +26,8 @@
  * SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  */
 
+#include <float.h>
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -68,8 +70,26 @@ void checkasm_test_noop(noop_func fun, const char *name)
     declare_func(void, int);
 
     if (check_func(fun, "%s", name)) {
-        call_ref(0);
+        /* don't call unchecked because some of these functions are designed to
+         * e.g. intentionally corrupt the stack */
+        (void) func_ref;
         call_new(0);
+    }
+
+    report("%s", name);
+}
+
+void checkasm_test_float(float_func fun, const char *name, const float input)
+{
+    declare_func_float(float, float);
+
+    if (check_func(fun, "%s", name)) {
+        float x = call_ref(input);
+        float y = call_new(input);
+        if (!float_near_abs_eps(x, y, FLT_EPSILON)) {
+            if (fail())
+                fprintf(stderr, "expected %f, got %f\n", x, y);
+        }
     }
 
     report("%s", name);
@@ -105,6 +125,11 @@ static DEF_NOOP_FUNC(segfault)
     *bad              = 0;
 }
 
+static DEF_FLOAT_FUNC(sqrt)
+{
+    return sqrtf(input);
+}
+
 static int identity_ref(const int x)
 {
     return x;
@@ -136,6 +161,29 @@ static void checkasm_test_retval(void)
     report("identity");
 }
 
+static int truncate_c(const float x)
+{
+    return (int) x;
+}
+
+static void checkasm_test_float_arg(void)
+{
+    declare_func(int, float);
+
+    if (check_func(truncate_c, "truncate")) {
+        for (float f = 0.0f; f <= 10.0f; f += 0.5f) {
+            int x = call_ref(f);
+            int y = call_new(f);
+            if (x != y) {
+                if (fail())
+                    fprintf(stderr, "expected %d, got %d\n", x, y);
+            }
+        }
+    }
+
+    report("truncate");
+}
+
 DEF_COPY_GETTER(CHECKASM_CPU_FLAG_BAD_C, memset)
 DEF_COPY_GETTER(CHECKASM_CPU_FLAG_BAD_C, overwrite_left)
 DEF_COPY_GETTER(CHECKASM_CPU_FLAG_BAD_C, overwrite_right)
@@ -145,6 +193,8 @@ DEF_NOOP_GETTER(CHECKASM_CPU_FLAG_BAD_C, segfault)
 void checkasm_check_generic(void)
 {
     checkasm_test_copy(checkasm_copy_c, "copy_generic");
+    checkasm_test_float(checkasm_sqrt, "sqrt_generic", 2.0f);
+    checkasm_test_float_arg();
     checkasm_test_retval();
 
     checkasm_should_fail(1);

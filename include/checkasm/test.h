@@ -29,6 +29,7 @@
 #ifndef CHECKASM_TEST_H
 #define CHECKASM_TEST_H
 
+#include <assert.h>
 #include <stdint.h>
 
 #include "checkasm/attributes.h"
@@ -61,12 +62,35 @@ CHECKASM_API void checkasm_should_fail(int);
 /* Declare the function prototype. The first argument is the return value,
  * the remaining arguments are the function parameters. Naming parameters
  * is optional. */
-#define declare_func(ret, ...)                                                           \
+#define declare_func_default(ret, ...)                                                   \
     declare_new(ret, __VA_ARGS__);                                                       \
     typedef ret func_type(__VA_ARGS__);                                                  \
     func_type  *func_ref, *func_new;                                                     \
     if (checkasm_save_context(checkasm_context))                                         \
         checkasm_handle_signal();
+
+#ifndef declare_func_emms
+  #define declare_func_emms(cpu_flags, ret, ...) declare_func_default(ret, __VA_ARGS__)
+#endif
+
+#ifndef declare_func_float
+  #define declare_func_float(ret, ...) declare_func_default(ret, __VA_ARGS__)
+#endif
+
+#if defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L && __STDC__
+  #define declare_func(ret, ...)                                                         \
+      declare_func_default(ret, __VA_ARGS__);                                            \
+      static_assert(_Generic((ret *) NULL, float *: 0, double *: 0, default: 1),         \
+                    "use declare_func_float() for functions returning float or double");
+#elif defined(__GNUC__) || defined(__clang__)
+  #define declare_func(ret, ...)                                                         \
+      declare_func_default(ret, __VA_ARGS__);                                            \
+      static_assert(!(__builtin_types_compatible_p(ret, float)                           \
+                      || __builtin_types_compatible_p(ret, double)),                     \
+                    "use declare_func_float() for functions returning float or double");
+#else
+  #define declare_func(ret, ...) declare_func_default(ret, __VA_ARGS__)
+#endif
 
 /* Indicate that the current test has failed */
 #define fail() checkasm_fail_func("%s:%d", __FILE__, __LINE__)

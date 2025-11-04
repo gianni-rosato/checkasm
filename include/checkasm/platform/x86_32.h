@@ -30,8 +30,10 @@
 #define CHECKASM_PLATFORM_X86_32_H
 
 #include "checkasm/attributes.h"
+#include "checkasm/checkasm.h"
 
 CHECKASM_API void checkasm_checked_call_emms(void *func, ...);
+CHECKASM_API void checkasm_checked_call_float(void *func, ...);
 
 CHECKASM_API void checkasm_empty_mmx(void);
 
@@ -50,13 +52,19 @@ CHECKASM_API void checkasm_empty_mmx(void);
     checkasm_set_signal_handler_state(0)
 
 #define declare_func_emms(cpu_flags, ret, ...)                                           \
-    declare_func(ret, __VA_ARGS__);                                                      \
+    declare_func_default(ret, __VA_ARGS__);                                              \
     if (checkasm_get_cpu_flags() & (cpu_flags)) {                                        \
         checked_call = (ret (*)(void *, __VA_ARGS__, int, int, int, int, int, int, int,  \
                                 int, int, int, int, int, int, int,                       \
                                 int))(void *) checkasm_checked_call_emms;                \
         emms_needed  = 1;                                                                \
     }
+
+#define declare_func_float(ret, ...)                                                     \
+    declare_func_default(ret, __VA_ARGS__);                                              \
+    checked_call                                                                         \
+        = (ret (*)(void *, __VA_ARGS__, int, int, int, int, int, int, int, int, int,     \
+                   int, int, int, int, int, int))(void *) checkasm_checked_call_float;
 
 #if defined(__GNUC__) || defined(__clang__)
   #define checkasm_emms() __asm__ volatile("emms" ::: "memory")

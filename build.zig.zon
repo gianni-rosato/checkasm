@@ -1,0 +1,11 @@
+.{
+    .name = .checkasm_zig,
+    .version = "0.0.0",
+    .fingerprint = 0x7d9b9cf77e881a6a, // Changing this has security and trust implications.
+    .minimum_zig_version = "0.15.2",
+    .paths = .{
+        "build.zig",
+        "build.zig.zon",
+        "src",
+    },
+}

@@ -1,3 +1,5 @@
+> Note: This repository is a fork of https://code.videolan.org/videolan/checkasm – bug reports, issues, etc should go there.
+
 # checkasm - for all your asm checking needs
 
 **checkasm** is a tool for verifying the correctness of assembly code, as well as performance benchmarking.
